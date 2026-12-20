@@ -13,6 +13,7 @@ related:
   - decisions/0005-token-validation-hardening.md
   - decisions/0006-rate-limiting-per-subject.md
   - decisions/0007-docker-hardening.md
+  - container-hardening.md
 ---
 
 # Threat model — fastmcp-secure-server
@@ -176,14 +177,14 @@ Legend — **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclos
 - **Threat:** A bug in the server or a dependency becomes host compromise; writable rootfs lets an attacker persist.
 - **Mitigation:** Non-root UID 10001, read-only rootfs + tmpfs `/tmp`, `cap_drop: ALL`, `no-new-privileges`, pids and memory limits, no Docker socket, key mounted read-only, no secrets baked in, `.dockerignore` excludes `.env`/keys/tests. See [ADR 0007](decisions/0007-docker-hardening.md).
 - **Residual risk:** Low-medium: shared kernel; no seccomp/AppArmor profile beyond Docker's default; no user-namespace remapping.
-- **Verified by:** Task 10 (`docker inspect` user/readonly/caps), Task 11 (cannot write rootfs, non-root, no caps).
+- **Verified by:** Task 10 (`docker inspect` user/readonly/caps), Task 11 (cannot write rootfs, non-root, no caps; repeatable via `scripts/container_checks.py`, see [container-hardening.md](container-hardening.md)).
 
 ### T15. Supply chain — T, E
 
 - **Threat:** Malicious or vulnerable dependency/base image/CI action.
 - **Mitigation:** `uv.lock` committed, `uv sync --frozen`, `pip-audit` (non-blocking, to be promoted), base image pinned by digest, CI actions pinned by SHA with `permissions: contents: read`, no secrets in repo or image. See [ADR 0007](decisions/0007-docker-hardening.md).
 - **Residual risk:** Medium: transitive deps (`fastmcp` pulls many) cannot be fully audited; digest pins go stale and need a refresh routine.
-- **Verified by:** Task 10 (frozen sync, digest in Dockerfile), Task 12 (CI `audit`, `docker` jobs).
+- **Verified by:** Task 10 (frozen sync, digest in Dockerfile), Task 11 (no keys/.env/secret env in the image, check 7 of [container-hardening.md](container-hardening.md)), Task 12 (CI `audit`, `docker` jobs).
 
 ### T16. SSRF — I, E
 
