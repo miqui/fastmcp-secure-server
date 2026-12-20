@@ -3,12 +3,15 @@
 .venv
 tests
 docs
+scripts
+README.md
+compose.yaml
 .keys
 *.pem
 *.key
 .env*
-__pycache__
-*.py[cod]
+**/__pycache__
+**/*.py[cod]
 .github
 .pytest_cache
 .ruff_cache

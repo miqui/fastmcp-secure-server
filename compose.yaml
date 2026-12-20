@@ -1,0 +1,29 @@
+# Hardened local deployment (ADR 0007). The HTTP port is published on host loopback ONLY
+# (ADR 0002: plain HTTP, no TLS). Never change the published address to 0.0.0.0 without a
+# TLS-terminating reverse proxy in front.
+#
+# Prerequisite: scripts/gen_keys.sh  (creates ./.keys/public.pem; only the PUBLIC key is mounted).
+services:
+  fastmcp-secure-server:
+    build: .
+    image: fastmcp-secure-server:local
+    ports:
+      - "127.0.0.1:8000:8000"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 1.0
+    user: "10001:10001"
+    volumes:
+      - ./.keys/public.pem:/run/keys/public.pem:ro
+    environment:
+      FSS_JWT_ISSUER: ${FSS_JWT_ISSUER:-http://127.0.0.1/issuer}
+      FSS_JWT_AUDIENCE: ${FSS_JWT_AUDIENCE:-fastmcp-secure-server}
+    restart: "no"
+    # HEALTHCHECK is inherited from the image (stdlib urllib against /health).
