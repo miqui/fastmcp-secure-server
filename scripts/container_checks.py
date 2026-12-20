@@ -679,15 +679,57 @@ def _find_expr() -> list[str]:
     return expr
 
 
+# Scan roots that may legitimately be absent from the image (find/grep say "No such file").
+# /app and /app/.venv/lib are required: if they are missing, the scan did not happen.
+OPTIONAL_SCAN_DIRS = frozenset({"/run", "/home", "/root", "/srv", "/opt", "/mnt", "/nonexistent"})
+INSTALLED_PKG_DIR = "/app/.venv/lib/python3.12/site-packages/fastmcp_secure_server"
+_QUOTES = "\u2018\u2019'\"`"  # GNU find/grep quote paths as U+2018/2019, ', " or `x' by locale
+_Q = f"[{_QUOTES}]?"
+_MISSING_PATH = re.compile(
+    rf"^(?:find|grep):\s+{_Q}(?P<path>/[^{_QUOTES}:]*){_Q}:\s+No such file or directory$"
+)
+
+
+def scan_problems(
+    label: str, proc: Proc, optional: Iterable[str], *, ok_codes: Sequence[int]
+) -> list[str]:
+    """Reasons a find/grep probe did NOT fully scan its locations (empty list = complete).
+
+    Tolerated: "No such file or directory" for a path in ``optional`` (a genuinely absent
+    optional dir). Everything else is an incomplete scan: timeouts, permission errors, missing
+    required paths, other stderr, or a nonzero exit without any diagnostics.
+    """
+    optional = set(optional)
+    lines = [ln.strip() for ln in proc.err.splitlines() if ln.strip()]
+    if proc.code == 124:
+        return [f"{label}: incomplete scan, {proc.err.strip()[:100]}"]
+    bad = []
+    for ln in lines:
+        m = _MISSING_PATH.match(ln)
+        if not (m and m.group("path") in optional):
+            bad.append(ln)
+    if bad:
+        return [f"{label}: incomplete scan (exit {proc.code}): {bad[:3]}"]
+    if not lines and proc.code not in ok_codes:
+        return [f"{label}: incomplete scan, exit {proc.code} with no diagnostics"]
+    return []
+
+
 def check_image_contents(ctx: Ctx) -> Outcome:
     problems: list[str] = []
+    # Scans run as root (same read-only rootfs, cap-drop ALL, no-new-privileges) so no location
+    # is skipped for lack of read permission; any permission error is still an incomplete scan
+    # (see scan_problems), never "clean".
+    scan_user = "0:0"
     # 1) project-owned locations: /app minus third-party site-packages, plus misc dirs.
     roots = ["/app", "/run", "/home", "/root", "/srv", "/opt", "/mnt", "/nonexistent"]
     p1 = ctx.probe(
         "find-app",
         "find",
         [*roots, "-xdev", "-path", "*/site-packages", "-prune", "-o", *_find_expr()],
+        user=scan_user,
     )
+    problems += scan_problems("find-app", p1, OPTIONAL_SCAN_DIRS, ok_codes=(0,))
     hits1 = [ln for ln in p1.out.splitlines() if ln.strip()]
     if hits1:
         problems.append(f"unexpected files: {hits1[:8]}")
@@ -696,13 +738,13 @@ def check_image_contents(ctx: Ctx) -> Outcome:
         "find-pkg",
         "find",
         ["/app/.venv/lib", "-path", "*/site-packages/fastmcp_secure_server*", *_find_expr()],
+        user=scan_user,
     )
+    problems += scan_problems("find-pkg", p2, (), ok_codes=(0,))
     hits2 = [ln for ln in p2.out.splitlines() if ln.strip()]
     if hits2:
         problems.append(f"files inside installed package: {hits2[:8]}")
-    if p2.code != 0 and not hits2:
-        problems.append(f"package find failed: {p2.text.strip()[:100]}")
-    # 3) no private-key PEM text anywhere in project-owned locations.
+    # 3) no private-key PEM text anywhere in project-owned locations (third-party excluded).
     p3 = ctx.probe(
         "grep-key",
         "grep",
@@ -719,18 +761,37 @@ def check_image_contents(ctx: Ctx) -> Outcome:
             "/opt",
             "/mnt",
         ],
+        user=scan_user,
     )
-    # grep exits 1 for "no match" (good), 2 for errors such as missing dirs (ignored).
+    # grep exits 1 for "no match" (good); exit 2 is accepted only when every diagnostic is a
+    # missing optional dir (scan_problems), so errors/timeouts can no longer pass as clean.
+    problems += scan_problems("grep-key", p3, OPTIONAL_SCAN_DIRS, ok_codes=(0, 1))
     if p3.out.strip():
         problems.append(f"private-key text in: {p3.out.split()[:5]}")
+    # 3b) ... and inside the installed project package, which 3 excludes together with the
+    # third-party packages. Only the project's own package dir is scanned here.
+    p3b = ctx.probe(
+        "grep-pkg",
+        "grep",
+        ["-rIl", "-e", "PRIVATE KEY-----", INSTALLED_PKG_DIR],
+        user=scan_user,
+    )
+    problems += scan_problems("grep-pkg", p3b, (), ok_codes=(0, 1))
+    if p3b.out.strip():
+        problems.append(f"private-key text in installed package: {p3b.out.split()[:5]}")
     # Positive controls: the same probes must find something where we KNOW matches exist
     # (third-party site-packages), otherwise "no hits" above would be a blind spot.
-    c1 = ctx.probe("ctl-find", "find", ["/app/.venv/lib", "-xdev", *_find_expr()])
+    c1 = ctx.probe("ctl-find", "find", ["/app/.venv/lib", "-xdev", *_find_expr()], user=scan_user)
+    problems += scan_problems("ctl-find", c1, (), ok_codes=(0,))
     if not c1.out.strip():
         problems.append("control find over site-packages matched nothing (probe is blind)")
     c2 = ctx.probe(
-        "ctl-grep", "grep", ["-rIl", "-e", "import", "-m", "1", "/app/.venv/lib/python3.12"]
+        "ctl-grep",
+        "grep",
+        ["-rIl", "-e", "import", "-m", "1", "/app/.venv/lib/python3.12"],
+        user=scan_user,
     )
+    problems += scan_problems("ctl-grep", c2, (), ok_codes=(0,))
     if not c2.out.strip():
         problems.append("control grep over site-packages matched nothing (probe is blind)")
     # 4) image Config.Env.
@@ -748,7 +809,8 @@ def check_image_contents(ctx: Ctx) -> Outcome:
         return FAIL, "; ".join(problems)
     return PASS, (
         "no .env/*.pem/*.key/id_rsa*/.git/tests/docs/*.md and no private-key text in /app (outside "
-        "third-party site-packages), none in the installed package; env names clean "
+        "third-party site-packages) or in the installed package; every scan location read "
+        "completely (as root, read-only); env names clean "
         f"(allow-listed: {', '.join(allowed) or 'none'})"
     )
 

@@ -43,9 +43,20 @@ esac
 
 defaults_file=".env.example"
 if [[ -f "$defaults_file" ]]; then
+  # A JWKS URI (environment first, else the defaults file) replaces the public-key-file
+  # default: exporting both would make the server reject the config (exactly one key source).
+  jwks_configured=0
+  if [[ -n "${FSS_JWT_JWKS_URI:-}" ]]; then
+    jwks_configured=1
+  elif grep -Eq '^FSS_JWT_JWKS_URI=.' "$defaults_file"; then
+    jwks_configured=1
+  fi
   while IFS='=' read -r key value; do
     [[ "$key" =~ ^FSS_[A-Z_]+$ ]] || continue
     [[ -n "$value" ]] || continue
+    if [[ "$key" == "FSS_JWT_PUBLIC_KEY_FILE" && "$jwks_configured" == 1 ]]; then
+      continue
+    fi
     if [[ -z "${!key:-}" ]]; then
       export "$key=$value"
     fi

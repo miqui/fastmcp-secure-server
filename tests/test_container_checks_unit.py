@@ -203,3 +203,192 @@ def test_argument_defaults() -> None:
     assert args.image == "fastmcp-secure-server:local"
     assert args.keep_containers is False
     assert cc.parse_args(["--keep-containers"]).keep_containers is True
+
+
+# --- check_image_contents: fail-closed scanning ------------------------------------------------
+
+CTL_FIND_OUT = "/app/.venv/lib/python3.12/site-packages/foo/tests\n"
+FIND_MISSING = "".join(
+    f"find: '{d}': No such file or directory\n"
+    for d in ("/run", "/home", "/root", "/srv", "/opt", "/mnt", "/nonexistent")
+)
+
+
+class FakeCtx:
+    """Stands in for ``cc.Ctx``: canned ``Proc`` per probe purpose, records the user used."""
+
+    image = "img:test"
+
+    def __init__(self, overrides: dict[str, object] | None = None) -> None:
+        self.procs: dict[str, object] = {
+            "find-app": cc.Proc(1, "", FIND_MISSING),
+            "find-pkg": cc.Proc(0, "", ""),
+            "grep-key": cc.Proc(2, "", FIND_MISSING.replace("find:", "grep:")),
+            "grep-pkg": cc.Proc(1, "", ""),
+            "ctl-find": cc.Proc(0, CTL_FIND_OUT, ""),
+            "ctl-grep": cc.Proc(0, "/app/.venv/lib/python3.12/x.py\n", ""),
+        }
+        self.procs.update(overrides or {})
+        self.users: dict[str, object] = {}
+
+    def probe(self, purpose: str, entrypoint: str, command, **kw):  # type: ignore[no-untyped-def]
+        self.users[purpose] = kw.get("user", "default")
+        return self.procs[purpose]
+
+
+@pytest.fixture
+def image_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cc, "run", lambda *a, **k: cc.Proc(0, '["PATH=/usr/bin"]', ""))
+
+
+def test_image_contents_clean_when_optional_dirs_absent(image_env: None) -> None:
+    ctx = FakeCtx()
+    status, reason = cc.check_image_contents(ctx)  # type: ignore[arg-type]
+    assert status == cc.PASS, reason
+    # scans read with root (read-only, cap-drop ALL, no-new-privileges via the hardened flags)
+    assert {ctx.users[p] for p in ("find-app", "find-pkg", "grep-key", "grep-pkg")} == {"0:0"}
+
+
+@pytest.mark.parametrize(
+    ("purpose", "proc"),
+    [
+        ("find-app", cc.Proc(1, "", "find: '/root': Permission denied\n")),
+        ("find-app", cc.Proc(1, "", "find: '/app': No such file or directory\n")),  # required
+        ("find-app", cc.Proc(1, "", "")),  # nonzero with no diagnostics
+        ("find-app", cc.Proc(124, "", "timed out after 60.0s: docker run")),
+        ("find-pkg", cc.Proc(1, "", "find: '/app/.venv/lib': Permission denied\n")),
+        ("grep-key", cc.Proc(2, "", "grep: /root: Permission denied\n")),
+        ("grep-key", cc.Proc(124, "", "timed out after 60.0s: docker run")),
+        ("grep-key", cc.Proc(2, "", "")),
+        ("ctl-find", cc.Proc(1, "", "find: '/app/.venv/lib': Permission denied\n")),
+    ],
+)
+def test_image_contents_fails_closed_on_incomplete_scan(
+    image_env: None, purpose: str, proc: object
+) -> None:
+    status, reason = cc.check_image_contents(FakeCtx({purpose: proc}))  # type: ignore[arg-type]
+    assert status == cc.FAIL
+    assert "incomplete" in reason or "blind" in reason or "timed out" in reason
+
+
+def test_image_contents_still_detects_key_marker_in_app(image_env: None) -> None:
+    ctx = FakeCtx({"grep-key": cc.Proc(0, "/app/leaked.txt\n", "")})
+    status, reason = cc.check_image_contents(ctx)  # type: ignore[arg-type]
+    assert status == cc.FAIL
+    assert "/app/leaked.txt" in reason
+
+
+def test_scan_problems_helper() -> None:
+    optional = {"/root"}
+    ok = cc.Proc(1, "", "find: '/root': No such file or directory\n")
+    assert cc.scan_problems("x", ok, optional, ok_codes=(0,)) == []
+    assert cc.scan_problems("x", cc.Proc(0, "", ""), optional, ok_codes=(0,)) == []
+    assert cc.scan_problems("x", cc.Proc(1, "", ""), optional, ok_codes=(0, 1)) == []
+    assert cc.scan_problems("x", cc.Proc(1, "", ""), optional, ok_codes=(0,))
+    bad = cc.Proc(1, "", "grep: /srv: No such file or directory\n")
+    assert cc.scan_problems("x", bad, optional, ok_codes=(0, 1))  # /srv is not optional here
+
+
+PKG_DIR = "/app/.venv/lib/python3.12/site-packages/fastmcp_secure_server"
+
+
+def test_image_contents_detects_key_marker_in_project_package(image_env: None) -> None:
+    ctx = FakeCtx({"grep-pkg": cc.Proc(0, f"{PKG_DIR}/config.py\n", "")})
+    status, reason = cc.check_image_contents(ctx)  # type: ignore[arg-type]
+    assert status == cc.FAIL
+    assert f"{PKG_DIR}/config.py" in reason
+    assert "installed package" in reason
+
+
+def test_image_contents_package_grep_targets_project_package_only(image_env: None) -> None:
+    ctx = FakeCtx({"grep-pkg": cc.Proc(1, "", "")})
+    seen: list[list[str]] = []
+    orig = ctx.probe
+
+    def spy(purpose: str, entrypoint: str, command, **kw):  # type: ignore[no-untyped-def]
+        if purpose == "grep-pkg":
+            seen.append(list(command))
+        return orig(purpose, entrypoint, command, **kw)
+
+    ctx.probe = spy  # type: ignore[method-assign]
+    assert cc.check_image_contents(ctx)[0] == cc.PASS  # type: ignore[arg-type]
+    assert len(seen) == 1
+    assert seen[0][-1] == PKG_DIR
+    assert "PRIVATE KEY-----" in seen[0]
+    assert not any(a.startswith("--exclude-dir") for a in seen[0])
+
+
+@pytest.mark.parametrize(
+    "proc",
+    [
+        cc.Proc(2, "", f"grep: {PKG_DIR}: No such file or directory\n"),  # required, not optional
+        cc.Proc(2, "", f"grep: {PKG_DIR}/config.py: Permission denied\n"),
+        cc.Proc(124, "", "timed out after 60.0s: docker run"),
+    ],
+)
+def test_image_contents_package_grep_fails_closed(image_env: None, proc: object) -> None:
+    status, reason = cc.check_image_contents(FakeCtx({"grep-pkg": proc}))  # type: ignore[arg-type]
+    assert status == cc.FAIL
+    assert "grep-pkg" in reason
+
+
+# Real GNU find/grep (UTF-8 locale) quote paths with U+2018/U+2019; other locales use ASCII.
+LQ, RQ = "\u2018", "\u2019"
+
+
+@pytest.mark.parametrize(
+    ("line", "prog"),
+    [
+        (f"find: {LQ}/nonexistent{RQ}: No such file or directory", "find"),
+        (f"find: {LQ}/root{RQ}: No such file or directory", "find"),
+        ("find: '/nonexistent': No such file or directory", "find"),
+        ('find: "/nonexistent": No such file or directory', "find"),
+        ("find: `/nonexistent': No such file or directory", "find"),
+        ("grep: /root: No such file or directory", "grep"),
+        (f"grep: {LQ}/mnt{RQ}: No such file or directory", "grep"),
+    ],
+)
+def test_scan_problems_tolerates_absent_optional_dirs_in_any_quote_style(
+    line: str, prog: str
+) -> None:
+    # find exits 1 when only ENOENT errors occurred; grep exits 2. Both must be accepted.
+    code = 1 if prog == "find" else 2
+    proc = cc.Proc(code, "", line + "\n")
+    assert cc.scan_problems(prog, proc, cc.OPTIONAL_SCAN_DIRS, ok_codes=(0,)) == []
+
+
+def test_scan_problems_accepts_real_find_stderr_block_with_exit_1() -> None:
+    err = "".join(
+        f"find: {LQ}{d}{RQ}: No such file or directory\n"
+        for d in ("/run", "/home", "/root", "/srv", "/opt", "/mnt", "/nonexistent")
+    )
+    proc = cc.Proc(1, "/app/x/.env\n", err)
+    assert cc.scan_problems("find-app", proc, cc.OPTIONAL_SCAN_DIRS, ok_codes=(0,)) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"find: {LQ}/root{RQ}: Permission denied",
+        "find: '/root': Permission denied",
+        "grep: /root: Permission denied",
+        f"find: {LQ}/app{RQ}: No such file or directory",  # required dir
+        f"find: {LQ}/app/.venv/lib{RQ}: No such file or directory",  # required dir
+        f"find: {LQ}/etc/passwd{RQ}: No such file or directory",  # not an optional dir
+        f"find: {LQ}/root/x{RQ}: No such file or directory",  # not the optional dir itself
+        "find: unknown option -- z",
+        "docker: Error response from daemon: boom",
+    ],
+)
+def test_scan_problems_still_rejects_everything_else(line: str) -> None:
+    proc = cc.Proc(1, "", line + "\n")
+    assert cc.scan_problems("x", proc, cc.OPTIONAL_SCAN_DIRS, ok_codes=(0, 1))
+
+
+def test_scan_problems_rejects_permission_error_mixed_with_tolerated_enoent() -> None:
+    err = (
+        f"find: {LQ}/nonexistent{RQ}: No such file or directory\n"
+        f"find: {LQ}/root{RQ}: Permission denied\n"
+    )
+    proc = cc.Proc(1, "", err)
+    assert cc.scan_problems("x", proc, cc.OPTIONAL_SCAN_DIRS, ok_codes=(0,))
