@@ -13,8 +13,9 @@ related:
 
 # Manual testing guide
 
-How to start the server (stdio and plain HTTP) and exercise it by hand with `curl` and
-[mcpjam](https://docs.mcpjam.com). Every command below was run against this repository
+How to start the server (stdio and plain HTTP, locally and in the hardened Docker container)
+and exercise it by hand with `curl` and [mcpjam](https://docs.mcpjam.com). Every command below
+was run against this repository
 (`fastmcp-secure-server` 0.1.0, FastMCP 4.2.10, mcpjam CLI 3.13.0, macOS). Outputs are copied
 from those runs, trimmed where noted. Values that change on every run (dates, note ids,
 tokens) are shortened or elided.
@@ -552,7 +553,252 @@ exit=1
 
 ## 7. Docker
 
-<!-- DOCKER-SECTION-TO-BE-FILLED-BY-PARENT -->
+The hardened container runs the same server as `scripts/run-local.sh`, with the run flags from
+`scripts/run-docker.sh` (read-only root filesystem, all capabilities dropped, non-root user,
+resource limits; see [container hardening](container-hardening.md) and ADR 0007). Everything in
+sections 5 and 6 works against it; only the URL changes. Docker is optional for the rest of this
+guide.
+
+The Docker commands in 7.1, 7.2 and 7.4 were run by hand for this guide. The `curl`, `jq` and
+`mcpjam` commands in 7.3 were run against the container started in 7.2 (published on host port
+**8780** here, so it does not collide with the 8765 server of section 4). Container names in
+`docker ps` are random.
+
+### 7.1 Build
+
+```bash
+scripts/run-docker.sh build
+```
+
+Expected output (the last lines of the build log; the first part of the log is trimmed):
+
+```text
+#19 naming to docker.io/library/fastmcp-secure-server:local done
+#19 DONE 0.0s
+```
+
+The image is tagged `fastmcp-secure-server:local` (override with `FSS_IMAGE`) and is about
+342 MB on disk (`docker image ls fastmcp-secure-server`).
+
+### 7.2 Run HTTP
+
+The container needs the **public** key only, mounted read-only. Generate the dev keys first if you
+skipped [section 2](#2-generate-dev-keys-and-mint-tokens): `scripts/gen_keys.sh`. The private key
+never enters the container.
+
+Run it in its own terminal (foreground, like section 4):
+
+```bash
+FSS_PORT=8780 scripts/run-docker.sh http
+```
+
+Expected output on stderr (JSON log lines, trimmed):
+
+```text
+{... "level": "WARNING", ... "msg": "Serving plain HTTP on a non-loopback address (--allow-nonloopback): bearer tokens and all traffic are CLEARTEXT ..."}
+{"host": "0.0.0.0", "port": 8000, ..., "msg": "listening"}
+{... "msg": "Application startup complete."}
+{... "msg": "Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)"}
+```
+
+Two things to know about this output:
+
+- **The WARNING is expected.** Inside the container the server must bind `0.0.0.0` to be reachable
+  through the published port, and a non-loopback bind requires `--allow-nonloopback`, which the
+  script always passes. The server then logs the cleartext warning (plain HTTP, no TLS; see
+  [ADR 0002](decisions/0002-plain-http-posture.md)). The exposure is limited by the *host* side of
+  the port mapping: the script publishes `127.0.0.1:<FSS_PORT>:8000`, never `0.0.0.0`.
+- **Environment knobs** (all optional): `FSS_PORT` (host port, default 8000, 1024-65535),
+  `FSS_IMAGE`, `FSS_KEY_FILE` (public key, default `./.keys/public.pem`), `FSS_JWT_ISSUER` and
+  `FSS_JWT_AUDIENCE` (defaults match the dev tokens of section 2).
+
+### 7.3 Test it
+
+Mint tokens as in [section 2](#2-generate-dev-keys-and-mint-tokens) (they are minted on the host
+with the private key; they work against the container because the container holds the matching
+public key and the same issuer/audience defaults). Then reuse the helpers of
+[section 5](#5-manual-http-tests-with-curl) with a different URL:
+
+```bash
+export TOKEN=$(uv run scripts/mint_token.py --sub alice --scopes server:read,notes:read,notes:write)
+MCP_URL=http://127.0.0.1:8780/mcp
+rpc() { curl -s -X POST "$MCP_URL" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" "$@"; }
+data() { sed -n 's/^data: //p'; }
+LIST='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Liveness, then initialize, tools/list and one tools/call ([5.1](#51-initialize-and-toolslist),
+[5.2](#52-toolscall-one-per-tool)):
+
+```bash
+curl -si http://127.0.0.1:8780/health | tr -d '\r' | grep -v '^date'
+rpc -H "Authorization: Bearer $TOKEN" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}' | data | jq -c '.result | {protocolVersion, serverInfo}'
+rpc -H "Authorization: Bearer $TOKEN" -d "$LIST" | data | jq -c '.result.tools[] | {name, required: .inputSchema.required}'
+rpc -H "Authorization: Bearer $TOKEN" -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hello"}}}' | data | jq -c '.result.structuredContent'
+```
+
+```text
+HTTP/1.1 200 OK
+content-length: 15
+content-type: application/json
+
+{"status":"ok"}
+{"protocolVersion":"2025-11-25","serverInfo":{"name":"fastmcp-secure-server","version":"4.2.10"}}
+{"name":"whoami","required":null}
+{"name":"echo","required":["message"]}
+{"name":"note_add","required":["text"]}
+{"name":"note_list","required":null}
+{"message":"hello"}
+```
+
+The guards behave as in [5.3](#53-negative-cases-authentication-http-401) and
+[5.4](#54-negative-cases-host-origin-size-403--421--413): no token is 401, a bad `Origin` is 403
+and a bad `Host` is 421. The Host/Origin guard is active inside the container as well:
+
+```bash
+rpc -i -d "$LIST" | tr -d '\r' | grep -v '^date'
+rpc -i -H "Origin: http://evil.example" -H "Authorization: Bearer $TOKEN" -d "$LIST" | tr -d '\r' | grep -v '^date'; echo
+rpc -i -H "Host: evil.example" -H "Authorization: Bearer $TOKEN" -d "$LIST" | tr -d '\r' | grep -v '^date'; echo
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+content-length: 0
+www-authenticate: Bearer
+
+HTTP/1.1 403 Forbidden
+content-length: 16
+
+Forbidden Origin
+
+HTTP/1.1 421 Misdirected Request
+content-length: 19
+
+Misdirected Request
+
+```
+
+mcpjam, with a dedicated subject token and a pause between runs (see
+[section 6](#6-mcpjam-against-http) for why):
+
+```bash
+export TOKEN_MJ=$(uv run scripts/mint_token.py --sub mcpjam --scopes server:read,notes:read,notes:write)
+sleep 2
+mcpjam server doctor --url "$MCP_URL" --access-token "$TOKEN_MJ" --format json 2>/dev/null \
+  | jq -c '{status, connection, tools: .checks.tools, transport: .initInfo.transport, protocolVersion: .initInfo.protocolVersion}'
+```
+
+```text
+{"status":"ready","connection":{"status":"connected","detail":"Connected and initialized successfully."},"tools":{"status":"ok","detail":"4 tools discovered."},"transport":"streamable-http","protocolVersion":"2025-11-25"}
+```
+
+The doctor exits 0 when ready. A tool call through mcpjam (use a fresh `sleep 2` first):
+
+```bash
+sleep 2
+mcpjam tools call --url "$MCP_URL" --access-token "$TOKEN_MJ" --tool-name whoami --tool-args '{}' --format json 2>/dev/null | jq -c .structuredContent
+```
+
+```text
+{"subject":"mcpjam","scopes":["notes:read","notes:write","server:read"],"transport":"http"}
+```
+
+Notes live in the container's memory and are lost when it stops.
+
+### 7.4 Verify hardening
+
+From another terminal. Container name, port mapping and health:
+
+```bash
+docker ps --format '{{.Names}} | {{.Ports}} | {{.Status}}'
+```
+
+```text
+modest_shtern | 127.0.0.1:8780->8000/tcp | Up 6 seconds (healthy)
+```
+
+The port is published on `127.0.0.1` only. `healthy` comes from the image's own `HEALTHCHECK`
+(it calls `/health` inside the container). The security settings, read back from Docker (use the
+name from `docker ps`):
+
+```bash
+docker inspect modest_shtern --format 'user={{.Config.User}} readonly={{.HostConfig.ReadonlyRootfs}} capdrop={{.HostConfig.CapDrop}} secopt={{.HostConfig.SecurityOpt}} pids={{.HostConfig.PidsLimit}} mem={{.HostConfig.Memory}} privileged={{.HostConfig.Privileged}} health={{.State.Health.Status}}'
+```
+
+```text
+user=10001:10001 readonly=true capdrop=[ALL] secopt=[no-new-privileges:true] pids=128 mem=268435456 privileged=false health=healthy
+```
+
+The server must not be reachable from the LAN. Use this machine's own LAN address (shown here as
+`<LAN-IP>`; on macOS `ipconfig getifaddr en0`):
+
+```bash
+curl -s -m 3 -o /dev/null -w '%{http_code}\n' http://<LAN-IP>:8780/health; echo "curl exit=$?"
+curl -s -m 3 -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8780/health; echo "curl exit=$?"
+```
+
+```text
+000
+curl exit=7
+200
+curl exit=0
+```
+
+`000` with exit 7 means connection refused: nothing listens on the LAN address. Loopback answers
+200.
+
+The full automated check starts its own containers (it does not touch the one above) and covers
+more: non-root user, read-only root with a `noexec` tmpfs, dropped capabilities,
+`no-new-privileges`, resource limits, loopback-only publishing, no keys or docs in the image,
+HTTP behaviour, stdio with no network, fail-closed startup without the key mount, and the
+HEALTHCHECK. It needs Docker and the dev keys:
+
+```bash
+uv run scripts/container_checks.py
+```
+
+```text
+SUMMARY: 11 passed, 0 failed, 0 skipped
+```
+
+The per-check output and what each check proves is in [container hardening](container-hardening.md).
+
+### 7.5 stdio in Docker
+
+stdio mode in the container uses `docker run -i` with `--network none`: no network and no key
+mount (stdio has no authentication, as in [section 3](#3-stdio-mode)). Let mcpjam spawn it:
+
+```bash
+mcpjam server doctor --command "$PWD/scripts/run-docker.sh" --args stdio --format json 2>/dev/null \
+  | jq -c '{status, connection, tools: .checks.tools}'
+```
+
+```text
+{"status":"ready","connection":{"status":"connected","detail":"Connected and initialized successfully."},"tools":{"status":"ok","detail":"4 tools discovered."}}
+```
+
+Exit status 0. You can also pipe JSON-RPC by hand as in section 3, replacing
+`scripts/run-local.sh stdio` with `scripts/run-docker.sh stdio`.
+
+### 7.6 Docker Compose
+
+[`compose.yaml`](../compose.yaml) describes the same hardened service: it builds the image as
+`fastmcp-secure-server:local`, publishes `127.0.0.1:8000:8000` (host loopback only), mounts only
+`./.keys/public.pem` read-only, and sets the same read-only/`cap_drop: ALL`/`no-new-privileges`/
+pids/memory limits as the script. `docker compose up` would therefore start the container on host
+port 8000 (the script defaults to the same port). **Not run for this guide**; the outputs above
+come from `scripts/run-docker.sh`.
+
+### 7.7 Stop
+
+Press Ctrl-C in the terminal that runs `scripts/run-docker.sh http`; the container was started
+with `--rm`, so it is removed when it stops. From another terminal, stop it by name:
+
+```bash
+docker stop modest_shtern
+```
+
+Then unset the tokens as in [section 9](#9-stop-and-clean-up).
 
 ## 8. Troubleshooting
 
