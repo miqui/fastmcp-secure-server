@@ -5,9 +5,7 @@ both **stdio** and **plain HTTP** (no TLS) and follows MCP security best practic
 validation, per-tool scopes, Host/Origin protection, request and response limits, and redacted
 logging.
 
-> **Status: work in progress.** The server, tests and design docs are in place. The Docker image,
-> CI workflow and the step-by-step mcpjam manual testing guide are **not done yet** (see
-> [Roadmap](#roadmap)). Nothing here is production-ready.
+> **Status: work in progress.** Nothing here is production-ready.
 
 ## What it does
 
@@ -72,15 +70,6 @@ Configuration is environment-only (`FSS_*`); see [.env.example](.env.example). H
 `scripts/gen_keys.sh` (local dev RSA keypair into git-ignored `.keys/`) and
 `scripts/mint_token.py` (dev bearer tokens, including deliberately invalid ones for negative
 testing).
-
-## Roadmap
-
-- [x] Spike, scaffold, threat model and ADRs
-- [x] Config, JWT auth, tools, middleware, logging, server and CLI, HTTP security tests
-- [ ] Hardened Docker image and compose file
-- [ ] CI workflow (lint, test, docker) and required checks
-- [ ] Manual testing guide with [mcpjam](https://docs.mcpjam.com) (HTTP and stdio, negative cases)
-- [ ] Security review pass and production checklist
 
 ## Layout
 
