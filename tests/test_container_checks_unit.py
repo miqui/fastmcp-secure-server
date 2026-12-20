@@ -80,7 +80,7 @@ def test_aggregate_exit_codes() -> None:
 def test_suspicious_env_allowlist() -> None:
     env = [
         "PATH=/usr/bin",
-        "GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305",
+        "GPG_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "FSS_JWT_PUBLIC_KEY_FILE=/run/keys/public.pem",
         "API_TOKEN=abc",
         "DB_PASSWORD=hunter2",
