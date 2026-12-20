@@ -79,7 +79,3 @@ tests/                       unit, in-process, subprocess and HTTP security test
 scripts/                     gen_keys.sh, mint_token.py
 docs/                        threat-model.md, decisions/ (ADRs), spike-notes.md
 ```
-
-## License
-
-Not yet chosen.
