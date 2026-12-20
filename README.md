@@ -71,6 +71,8 @@ Configuration is environment-only (`FSS_*`); see [.env.example](.env.example). H
 `scripts/mint_token.py` (dev bearer tokens, including deliberately invalid ones for negative
 testing).
 
+Manual testing (stdio, HTTP and Docker; curl and mcpjam): [docs/manual-testing.md](docs/manual-testing.md).
+
 ## Layout
 
 ```
