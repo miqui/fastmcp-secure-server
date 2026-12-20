@@ -8,12 +8,9 @@ with RSA keys and tokens generated in the test. Status codes asserted here are t
 
 from __future__ import annotations
 
-import asyncio
-import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
 import httpx2 as httpx
 import pytest
@@ -21,16 +18,22 @@ from fastmcp import Client, FastMCP
 from fastmcp.server.context import reset_transport, set_transport
 
 from fastmcp_secure_server.auth import HardenedJWTVerifier
-from fastmcp_secure_server.config import Settings, load_settings
+from fastmcp_secure_server.config import load_settings
 from fastmcp_secure_server.server import build_http_app, build_server
 from fastmcp_secure_server.tools import NoteStore
-from tests.helpers import AUDIENCE, ISSUER, KeyPair, make_keypair, mint_token, write_public_key
+from tests.helpers import (
+    INIT,
+    MCP_HEADERS,
+    KeyPair,
+    http_settings,
+    make_keypair,
+    mint_token,
+    parse_body,
+    rpc,
+    serve_asgi,
+)
 
 TOOL_NAMES = {"whoami", "echo", "note_add", "note_list"}
-MCP_HEADERS = {
-    "Accept": "application/json, text/event-stream",
-    "Content-Type": "application/json",
-}
 
 
 @pytest.fixture(autouse=True)
@@ -48,73 +51,12 @@ def keys() -> KeyPair:
     return make_keypair()
 
 
-def http_settings(tmp_path: Path, keys: KeyPair, **overrides: Any) -> Settings:
-    key_file = write_public_key(tmp_path, keys)
-    params: dict[str, Any] = {
-        "transport": "http",
-        "jwt_public_key_file": key_file,
-        "jwt_issuer": ISSUER,
-        "jwt_audience": AUDIENCE,
-        "rate_limit_per_second": 1000,
-        "rate_limit_burst": 1000,
-    }
-    params.update(overrides)
-    return load_settings(**params)
-
-
-def rpc(method: str, params: dict[str, Any] | None = None, *, id_: int = 1) -> dict[str, Any]:
-    msg: dict[str, Any] = {"jsonrpc": "2.0", "id": id_, "method": method}
-    if params is not None:
-        msg["params"] = params
-    return msg
-
-
-INIT = rpc(
-    "initialize",
-    {
-        "protocolVersion": "2025-11-25",
-        "capabilities": {},
-        "clientInfo": {"name": "pytest", "version": "0"},
-    },
-)
-
-
-def parse_body(response: httpx.Response) -> dict[str, Any]:
-    """Parse a JSON or SSE (``data:`` lines) MCP response body."""
-    if "text/event-stream" in response.headers.get("content-type", ""):
-        for line in response.text.splitlines():
-            if line.startswith("data:"):
-                return json.loads(line[len("data:") :].strip())
-        raise AssertionError("no data line in SSE body")
-    return response.json()
-
-
 @pytest.fixture
 async def http_client(tmp_path: Path, keys: KeyPair) -> AsyncIterator[httpx.AsyncClient]:
     settings = http_settings(tmp_path, keys, max_body_bytes=4096)
     app = build_http_app(settings, build_server(settings))
-    ready = asyncio.Event()
-    stop = asyncio.Event()
-
-    async def run_lifespan() -> None:
-        # Enter and exit the lifespan in ONE task (anyio cancel scopes require it); a plain
-        # ``async with`` inside a pytest-asyncio fixture would exit from the finalizer task.
-        async with app.router.lifespan_context(app):
-            ready.set()
-            await stop.wait()
-
-    task = asyncio.create_task(run_lifespan())
-    ready_waiter = asyncio.create_task(ready.wait())
-    await asyncio.wait({task, ready_waiter}, return_when=asyncio.FIRST_COMPLETED)
-    if not ready.is_set():
-        await task  # surfaces the startup error
-    try:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
-            yield client
-    finally:
-        stop.set()
-        await task
+    async with serve_asgi(app) as client:
+        yield client
 
 
 # --- build_server: stdio ------------------------------------------------------------------------
