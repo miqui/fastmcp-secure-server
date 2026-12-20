@@ -1,0 +1,15 @@
+.git
+.worktrees
+.venv
+tests
+docs
+.keys
+*.pem
+*.key
+.env*
+__pycache__
+*.py[cod]
+.github
+.pytest_cache
+.ruff_cache
+dist
