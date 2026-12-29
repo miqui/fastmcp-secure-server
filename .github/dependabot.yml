@@ -1,0 +1,37 @@
+# Version updates only. Dependabot waits 3 days after a release by default (cooldown).
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      # FastMCP stays out of the group: its updates change security behaviour and need a review.
+      python-minor-patch:
+        patterns: ["*"]
+        exclude-patterns: ["fastmcp*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
+
+  # Refreshes the digests pinned in the Dockerfile (ADR 0007).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    ignore:
+      # Stay on Python 3.12 (.python-version); new digests of 3.12-slim still come through.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
