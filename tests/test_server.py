@@ -17,6 +17,7 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.server.context import reset_transport, set_transport
 
+from fastmcp_secure_server import __version__
 from fastmcp_secure_server.auth import HardenedJWTVerifier
 from fastmcp_secure_server.config import load_settings
 from fastmcp_secure_server.server import build_http_app, build_server
@@ -183,6 +184,16 @@ async def test_initialize_and_tools_list_stateless(
     assert "mcp-session-id" not in listed.headers
     names = {t["name"] for t in parse_body(listed)["result"]["tools"]}
     assert names == TOOL_NAMES
+
+
+async def test_server_info_reports_this_projects_version(
+    http_client: httpx.AsyncClient, keys: KeyPair
+) -> None:
+    """Without ``version=``, FastMCP advertises its own version to every client."""
+    headers = {**MCP_HEADERS, "Authorization": f"Bearer {mint_token(keys)}"}
+    init = await http_client.post("/mcp", json=INIT, headers=headers)
+    assert init.status_code == 200
+    assert parse_body(init)["result"]["serverInfo"]["version"] == __version__
 
 
 async def test_whoami_over_http_reports_token_subject(

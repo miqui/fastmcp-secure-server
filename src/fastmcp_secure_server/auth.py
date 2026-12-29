@@ -1,7 +1,8 @@
 """Bearer-JWT verification, hardened per ADR 0005 and spike-notes §1.
 
 FastMCP's ``JWTVerifier`` correctly rejects ``alg=none``, HS256 key confusion, wrong
-algorithm, wrong key, bad ``iss``/``aud`` and expired tokens, but (spike, FastMCP 4.2.10):
+algorithm, wrong key, bad ``iss``/``aud`` and expired tokens, but (spike on FastMCP 4.2.10,
+re-checked on 4.2.12):
 
 * it does **not** require ``exp`` (a validly signed token without ``exp`` is accepted forever);
 * ``iss``/``aud`` checks are optional in the library (fail open when unset).

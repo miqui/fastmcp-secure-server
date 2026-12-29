@@ -16,9 +16,10 @@ related:
 How to start the server (stdio and plain HTTP, locally and in the hardened Docker container)
 and exercise it by hand with `curl` and [mcpjam](https://docs.mcpjam.com). Every command below
 was run against this repository
-(`fastmcp-secure-server` 0.1.0, FastMCP 4.2.10, mcpjam CLI 3.13.0, macOS). Outputs are copied
-from those runs, trimmed where noted. Values that change on every run (dates, note ids,
-tokens) are shortened or elided.
+(`fastmcp-secure-server` 0.1.0, FastMCP 4.2.10, mcpjam CLI 3.13.0, macOS). The `initialize`
+outputs in [5.1](#51-initialize-and-toolslist) and [section 7](#7-docker) were captured again on
+FastMCP 4.2.12. Outputs are copied from those runs, trimmed where noted. Values that change on
+every run (dates, note ids, tokens) are shortened or elided.
 
 Conventions used throughout:
 
@@ -257,7 +258,7 @@ rpc -H "Authorization: Bearer $TOKEN" -d "$LIST" | data | jq -c '.result.tools[]
 ```
 
 ```text
-{"protocolVersion":"2025-11-25","serverInfo":{"name":"fastmcp-secure-server","version":"4.2.10"}}
+{"protocolVersion":"2025-11-25","serverInfo":{"name":"fastmcp-secure-server","version":"0.1.0"}}
 {"name":"whoami","required":null}
 {"name":"echo","required":["message"]}
 {"name":"note_add","required":["text"]}
@@ -643,7 +644,7 @@ content-length: 15
 content-type: application/json
 
 {"status":"ok"}
-{"protocolVersion":"2025-11-25","serverInfo":{"name":"fastmcp-secure-server","version":"4.2.10"}}
+{"protocolVersion":"2025-11-25","serverInfo":{"name":"fastmcp-secure-server","version":"0.1.0"}}
 {"name":"whoami","required":null}
 {"name":"echo","required":["message"]}
 {"name":"note_add","required":["text"]}

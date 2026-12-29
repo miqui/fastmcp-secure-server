@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Secure FastMCP server (stdio + HTTP) with bearer-JWT auth"
 requires-python = ">=3.12"
 dependencies = [
-    "fastmcp>=4.2.10,<5",
+    "fastmcp>=4.2.12,<5",
     "pyjwt[crypto]>=2.10",
     "pydantic-settings>=2",
     "uvicorn>=0.58.0",
