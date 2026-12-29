@@ -27,6 +27,7 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from fastmcp_secure_server import __version__
 from fastmcp_secure_server.auth import build_token_verifier
 from fastmcp_secure_server.config import Settings
 from fastmcp_secure_server.middleware import build_middleware
@@ -58,6 +59,7 @@ def build_server(settings: Settings, *, store: NoteStore | None = None) -> FastM
 
     mcp = FastMCP(
         SERVER_NAME,
+        version=__version__,  # default is FastMCP's own version
         auth=auth,
         middleware=build_middleware(
             rate_limit_per_second=settings.rate_limit_per_second,

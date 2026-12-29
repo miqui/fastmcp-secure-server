@@ -18,7 +18,7 @@ related:
 
 # Threat model — fastmcp-secure-server
 
-Scope: a small MCP server built on FastMCP 4.2.10 that serves **stdio** and **plain HTTP** (no TLS) and ships as a hardened Docker image. Evidence for library behaviour comes from [spike-notes.md](spike-notes.md) (run against FastMCP 4.2.10 / mcp 2.4.0, 2026-12-19); section references like "spike §4" point there. Where the original plan text and the spike disagree, the spike wins (plan §7b).
+Scope: a small MCP server built on FastMCP 4.2.12 that serves **stdio** and **plain HTTP** (no TLS) and ships as a hardened Docker image. Evidence for library behaviour comes from [spike-notes.md](spike-notes.md) (run against FastMCP 4.2.10 / mcp 2.4.0, 2026-12-19; the test suite re-checks the behaviour it covers on the locked version); section references like "spike §4" point there. Where the original plan text and the spike disagree, the spike wins (plan §7b).
 
 Reference documents: MCP [Security Best Practices](https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices) and the [2025-11-25 transport spec](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) (Origin validation, localhost binding, authentication of all connections).
 
