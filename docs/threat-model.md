@@ -182,8 +182,8 @@ Legend — **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclos
 ### T15. Supply chain — T, E
 
 - **Threat:** Malicious or vulnerable dependency/base image/CI action.
-- **Mitigation:** `uv.lock` committed, `uv sync --frozen`, `pip-audit` in CI (non-blocking on pull requests; also runs weekly), weekly Dependabot updates for Python packages, actions and base images, base image pinned by digest, CI actions pinned by SHA with `permissions: contents: read`, no secrets in repo or image. See [ADR 0007](decisions/0007-docker-hardening.md).
-- **Residual risk:** Medium: transitive deps (`fastmcp` pulls many) cannot be fully audited; `pip-audit` misses advisories that have not reached its database (GHSA-6hqr-xhrp-282v, 2026-12-29); digest pins go stale until the Dependabot PRs are merged.
+- **Mitigation:** `uv.lock` committed, `uv sync --frozen`, `pip-audit` in CI (non-blocking on pull requests; also runs weekly), weekly Dependabot updates for Python packages, actions and base images, Dependabot alerts and security updates enabled in the repo settings, base images pinned by digest in literal `FROM` lines (Dependabot skips images set through an `ARG`), CI actions pinned by SHA with `permissions: contents: read`, no secrets in repo or image. See [ADR 0007](decisions/0007-docker-hardening.md).
+- **Residual risk:** Medium: transitive deps (`fastmcp` pulls many) cannot be fully audited; `pip-audit` misses advisories that have not reached its database (GHSA-6hqr-xhrp-282v, 2026-12-29); Dependabot alerts do not cover base images, so digest pins go stale until the weekly Dependabot PRs are merged.
 - **Verified by:** Task 10 (frozen sync, digest in Dockerfile), Task 11 (no keys/.env/secret env in the image, check 7 of [container-hardening.md](container-hardening.md)), Task 12 (CI `audit`, `docker` jobs).
 
 ### T16. SSRF — I, E

@@ -2,13 +2,12 @@
 #
 # Hardened image for fastmcp-secure-server (ADR 0007, threat model T14/T15).
 #
-# Base image: python:3.12-slim pinned by digest (multi-arch index digest).
-#   Resolved 2026-12-20 with:
-#     docker pull python:3.12-slim
-#     docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim
-#   To refresh deliberately: re-run the two commands above, replace the digest in the
-#   PYTHON_IMAGE ARG below (builder and runtime share it), rebuild, run the smoke checks.
-ARG PYTHON_IMAGE=python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+# Base image: python:3.12-slim pinned by digest (multi-arch index digest), shared by the builder
+# and runtime stages. Keep the reference literal: Dependabot skips images set through an ARG.
+#   To refresh by hand, put the digest printed by this command in the FROM line below, rebuild
+#   and run scripts/container_checks.py:
+#     docker buildx imagetools inspect python:3.12-slim --format '{{.Manifest.Digest}}'
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python-base
 
 # uv 0.14.0 (multi-arch index digest, resolved 2026-12-20 with
 #   docker buildx imagetools inspect ghcr.io/astral-sh/uv:0.14.0). Only used in the builder stage.
@@ -17,7 +16,7 @@ FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada
 # ---------------------------------------------------------------------------------------------
 # Builder: resolve the venv strictly from uv.lock (no dev dependencies).
 # ---------------------------------------------------------------------------------------------
-FROM ${PYTHON_IMAGE} AS builder
+FROM python-base AS builder
 
 COPY --from=uv /uv /usr/local/bin/uv
 
@@ -43,7 +42,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ---------------------------------------------------------------------------------------------
 # Runtime: venv only, non-root, no shell login, nothing writable at runtime except /tmp (tmpfs).
 # ---------------------------------------------------------------------------------------------
-FROM ${PYTHON_IMAGE} AS runtime
+FROM python-base AS runtime
 
 LABEL org.opencontainers.image.title="fastmcp-secure-server" \
       org.opencontainers.image.description="Secure FastMCP server (stdio + HTTP) with bearer-JWT auth" \
